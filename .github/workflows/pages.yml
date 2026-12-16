@@ -1,0 +1,50 @@
+name: pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack
+        env:
+          SITE_KEY: ${{ secrets.SITE_KEY }}
+        run: |
+          mkdir site
+          cat data/part.* | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:SITE_KEY | tar -x -C site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          retention-days: 1
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      - name: delete the decrypted copy
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the artifact list can lag behind the upload: delete, look again, a few times
+          for try in 1 2 3 4 5 6; do
+            for id in $(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[].id'); do
+              gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
+            done
+            sleep 10
+            left=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.total_count')
+            echo "try $try: artifacts left: $left"
+            test "$left" = 0 && exit 0
+          done
+          exit 1
